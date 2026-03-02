@@ -1,0 +1,44 @@
+---
+coraza_defaults:
+  install:
+    method: auto   # auto|source|binary
+    force_rebuild: false
+  manage:
+    main_conf: true
+    spoa_config: true
+    systemd_unit: true
+    crs: true
+    plugins: true
+    exclusions: true
+    custom_rules: true
+  spoa:
+    version: v0.5.1
+    binary_release: v0.5.1
+    log_level: info
+    log_format: console
+    response_check_default: false
+    transaction_ttl_ms_default: 60000
+    applications:
+      - name: haproxy_waf
+  crs:
+    version: v4.24.0
+    real_ip_header: X-Real-IP
+    real_ip_from:
+      - 127.0.0.1/32
+      - ::1/128
+  plugins:
+    files: {}
+    nextcloud:
+      enabled: true
+      repo: https://github.com/coreruleset/nextcloud-rule-exclusions-plugin.git
+      version: main
+      src_dir: /usr/local/src/nextcloud-rule-exclusions-plugin
+    include_custom_rules: false
+    exclusions_content: "# managed by ansible"
+    exclusions_force: true
+    custom_rules_content: "# managed by ansible"
+  ownership:
+    config_owner: coraza-spoa
+    config_group: coraza-spoa
+    logs_owner: coraza-spoa
+    logs_group: coraza-spoa

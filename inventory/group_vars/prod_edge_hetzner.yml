@@ -1,0 +1,7 @@
+---
+# Hetzner prod VM: stricter production-like profile (example values)
+
+# WireGuard
+wireguard_external_interface: "eth0"
+wireguard_private_key: ""
+wireguard_peers: []

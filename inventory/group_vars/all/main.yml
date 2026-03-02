@@ -1,0 +1,61 @@
+---
+# Global baseline for all edge hosts
+
+# Coraza / SPOA (layered overrides)
+coraza:
+  manage:
+    main_conf: true
+    spoa_config: true
+    systemd_unit: true
+    crs: true
+    plugins: true
+    exclusions: true
+    custom_rules: true
+  plugins:
+    exclusions_content: |
+      # Narrow exception for exact path /web/config.json.
+      SecRule REQUEST_URI "@streq /web/config.json" "id:100930130,phase:1,pass,nolog,ctl:ruleRemoveById=930130"
+      SecRule REQUEST_URI "@streq /web/config.json" "id:100949110,phase:1,pass,nolog,ctl:ruleRemoveById=949110"
+      # Nextcloud WebDAV XML requests can trigger false positive parse-body failures.
+      # Keep this narrow to DAV endpoints and DAV verbs only.
+      SecRule REQUEST_URI "@beginsWith /remote.php/dav/" "id:100200002,phase:1,pass,nolog,chain"
+      SecRule REQUEST_METHOD "@rx ^(PROPFIND|REPORT|MKCOL|MOVE|COPY|SEARCH|OPTIONS)$" "ctl:ruleRemoveById=200002"
+      # Narrow exceptions for Nextcloud DAV uploads only.
+      SecRule REQUEST_URI "@beginsWith /remote.php/dav/files/" "id:100920270,phase:1,pass,nolog,chain"
+      SecRule REQUEST_METHOD "@streq PUT" "ctl:ruleRemoveById=920270,ctl:ruleRemoveById=933100,ctl:ruleRemoveById=933180,ctl:ruleRemoveById=942100,ctl:ruleRemoveById=942540,ctl:ruleRemoveById=942550,ctl:ruleRemoveById=949110"
+    custom_rules_content: |
+      # Manual custom rules
+      # SecRule REQUEST_HEADERS:User-Agent "@contains badbot" "id:100200,phase:1,deny,status:403,log,msg:'Blocked bad bot'"
+
+# HAProxy (shared frontend profile for all edges)
+haproxy_set_account_thumbprint: false
+haproxy_account_thumbprint: ""
+haproxy_userlist_password: ""
+haproxy_userlist_users: []
+haproxy_enable_quic: false
+haproxy_allowed_hosts: []
+haproxy_host_backends: []
+haproxy_named_backends: []
+
+# ACME (Cloudflare DNS-01) for almost all edge certificates
+acme_enabled: false
+acme_account_email: "admin@example.com"
+acme_cloudflare_zone_id: ""
+acme_cloudflare_account_id: ""
+acme_certificates:
+  - name: example-wildcard
+    domains:
+      - example.com
+      - "*.example.com"
+    pem_name: example.com
+acme_prune_unmanaged_certs: true
+acme_prune_keep_files: []
+
+postcheck_backend_targets:
+  - { host: "192.0.2.10", port: 5055 }
+  - { host: "192.0.2.10", port: 8096 }
+  - { host: "192.0.2.10", port: 8082 }
+  - { host: "192.0.2.10", port: 8006 }
+  - { host: "198.51.100.15", port: 11000 }
+postcheck_cert_files:
+  - /etc/haproxy/certs/example.com.pem

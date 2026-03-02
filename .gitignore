@@ -1,0 +1,33 @@
+# Ansible internals
+*.retry
+.ansible/
+
+# Vault and secret material
+pass
+vault_pass*
+*.vault
+*vault*.yml
+!inventory/group_vars/all/secrets.example.yml
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.csr
+
+# SSH and env leaks
+.env
+.env.*
+id_rsa
+id_ed25519
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

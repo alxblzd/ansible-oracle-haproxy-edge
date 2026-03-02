@@ -1,0 +1,14 @@
+---
+galaxy_info:
+  role_name: acme
+  author: alex
+  description: Manage ACME DNS-01 certificates and HAProxy deployment
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - noble
+    - name: Debian
+      versions:
+        - trixie
+dependencies: []

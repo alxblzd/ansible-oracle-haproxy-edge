@@ -1,0 +1,192 @@
+global
+{% if haproxy_use_journald_logging | bool %}
+    log stdout format raw local0
+{% else %}
+    log /dev/log local0
+    log /dev/log local1 notice
+{% endif %}
+    chroot {{ haproxy_global_chroot }}
+    user {{ haproxy_global_user }}
+    group {{ haproxy_global_group }}
+{% if haproxy_global_daemon | bool %}
+    daemon
+{% endif %}
+    stats socket {{ haproxy_global_stats_socket }}
+    stats timeout {{ haproxy_global_stats_timeout }}
+    nbthread {{ haproxy_global_nbthread }}
+{% if haproxy_set_account_thumbprint | bool and haproxy_account_thumbprint | length > 0 %}
+    setenv ACCOUNT_THUMBPRINT '{{ haproxy_account_thumbprint }}'
+{% endif %}
+{% if haproxy_enable_modern_tls_defaults | bool %}
+    ssl-default-bind-curves X25519:prime256v1:secp384r1
+    ssl-default-bind-ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+    ssl-default-bind-options ssl-min-ver TLSv1.3 no-tls-tickets
+    ssl-default-server-curves X25519:prime256v1:secp384r1
+    ssl-default-server-ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+    ssl-default-server-options ssl-min-ver TLSv1.3 no-tls-tickets
+{% endif %}
+{% if haproxy_enable_quic | bool and haproxy_enable_limited_quic | bool %}
+    limited-quic
+{% endif %}
+    tune.bufsize {{ haproxy_tune_bufsize }}
+{% if haproxy_set_ssl_dh_param | bool %}
+    tune.ssl.default-dh-param {{ haproxy_tune_ssl_dh_param }}
+{% endif %}
+    hard-stop-after {{ haproxy_hard_stop_after }}
+
+{% set haproxy_allowed_hosts_effective = haproxy_allowed_hosts if (haproxy_allowed_hosts is sequence and haproxy_allowed_hosts is not string) else (haproxy_allowed_hosts | from_yaml) %}
+{% set haproxy_host_backends_effective = haproxy_host_backends if (haproxy_host_backends is sequence and haproxy_host_backends is not string) else (haproxy_host_backends | from_yaml) %}
+{% set haproxy_named_backends_effective = haproxy_named_backends if (haproxy_named_backends is sequence and haproxy_named_backends is not string) else (haproxy_named_backends | from_yaml) %}
+
+defaults
+    mode http
+    log global
+{% for opt in haproxy_default_options %}
+    option {{ opt }}
+{% endfor %}
+    timeout connect {{ haproxy_timeout_connect }}
+    timeout client {{ haproxy_timeout_client }}
+    timeout server {{ haproxy_timeout_server }}
+    timeout http-request {{ haproxy_timeout_http_request }}
+    timeout http-keep-alive {{ haproxy_timeout_http_keep_alive }}
+    timeout queue {{ haproxy_timeout_queue }}
+{% if haproxy_include_default_errorfiles_effective | default(haproxy_include_default_errorfiles) | bool %}
+    errorfile 400 /etc/haproxy/errors/400.http
+    errorfile 403 /etc/haproxy/errors/403.http
+    errorfile 408 /etc/haproxy/errors/408.http
+    errorfile 500 /etc/haproxy/errors/500.http
+    errorfile 502 /etc/haproxy/errors/502.http
+    errorfile 503 /etc/haproxy/errors/503.http
+    errorfile 504 /etc/haproxy/errors/504.http
+{% endif %}
+
+{% if haproxy_enable_userlist | bool and haproxy_userlist_users | length > 0 %}
+userlist {{ haproxy_userlist_name }}
+{% for usr in haproxy_userlist_users %}
+    user {{ usr.name }} password {{ usr.password }}
+{% endfor %}
+{% endif %}
+
+frontend {{ haproxy_frontend_name }}
+    bind {{ haproxy_frontend_bind }}
+{% if haproxy_enable_https_effective | default(haproxy_enable_https) | bool %}
+    bind {{ haproxy_https_bind }}
+{% if haproxy_enable_quic | bool %}
+    bind {{ haproxy_quic_bind }}
+{% endif %}
+{% endif %}
+{% if haproxy_frontend_option_forwardfor | bool %}
+    option forwardfor
+{% endif %}
+{% if haproxy_frontend_option_http_buffer_request | bool %}
+    option http-buffer-request
+{% endif %}
+{% if haproxy_enable_acme_challenge | bool and haproxy_set_account_thumbprint | bool %}
+    http-request return status 200 content-type text/plain lf-string "{{ haproxy_acme_response_template }}" if { path_beg '{{ haproxy_acme_path_prefix }}' }
+{% endif %}
+{% if haproxy_enable_coraza_spoe | bool %}
+{% if haproxy_set_real_ip_header | bool and haproxy_real_ip_header_name | length > 0 %}
+    http-request set-header {{ haproxy_real_ip_header_name }} %[src]
+{% endif %}
+{% if haproxy_spoe_use_txn_waf_app | bool %}
+    http-request set-var({{ haproxy_spoe_txn_app_var }}) str({{ haproxy_spoe_default_app }}) if !{ var({{ haproxy_spoe_txn_app_var }}) -m found }
+{% endif %}
+{% if haproxy_enable_unique_id | bool %}
+    unique-id-format %[uuid()]
+    unique-id-header X-Unique-ID
+{% endif %}
+    filter spoe engine coraza config {{ haproxy_spoe_config_path }}
+    http-request redirect code 302 location %[var(txn.coraza.data)] if { var(txn.coraza.action) -m str redirect }
+    http-request deny deny_status 403 hdr waf-block "request" if { var(txn.coraza.action) -m str deny }
+    http-request silent-drop if { var(txn.coraza.action) -m str drop }
+    http-request deny deny_status 504 if { var(txn.coraza.error) -m int gt 0 }
+{% endif %}
+{% if haproxy_enable_http_to_https_redirect | bool and (haproxy_enable_https_effective | default(haproxy_enable_https) | bool) %}
+    http-request redirect scheme https code 301 unless { ssl_fc }
+{% endif %}
+{% if haproxy_enable_rate_limit | bool %}
+    stick-table type ip size {{ haproxy_rate_table_size }} expire {{ haproxy_rate_table_expire }} store http_req_rate({{ haproxy_rate_http_req_window }}),conn_rate({{ haproxy_rate_conn_window }})
+    http-request track-sc0 src
+    http-request tarpit if { sc_http_req_rate(0) gt {{ haproxy_rate_tarpit_threshold }} }
+{% if haproxy_rate_deny_exclude_path_prefix | length > 0 %}
+    http-request deny status 429 if { sc_http_req_rate(0) gt {{ haproxy_rate_deny_threshold }} } !{ path_beg {{ haproxy_rate_deny_exclude_path_prefix }} }
+{% else %}
+    http-request deny status 429 if { sc_http_req_rate(0) gt {{ haproxy_rate_deny_threshold }} }
+{% endif %}
+    http-request deny status 429 if { sc_conn_rate(0) gt {{ haproxy_rate_conn_threshold }} }
+{% endif %}
+{% for hdr in haproxy_request_headers %}
+    http-request set-header {{ hdr.name }} "{{ hdr.value }}"{{ " if " ~ hdr.condition if hdr.condition is defined else "" }}
+{% endfor %}
+{% if haproxy_allowed_hosts_effective | length > 0 %}
+{% for host in haproxy_allowed_hosts_effective %}
+    acl host_{{ loop.index }} hdr(host) -i {{ host }}
+{% endfor %}
+{% set host_acl_names = range(1, (haproxy_allowed_hosts_effective | length) + 1) | map('string') | map('regex_replace', '^(.*)$', 'host_\\1') | list %}
+    http-request deny unless {{ host_acl_names | join(' or ') }}
+{% endif %}
+{% set available_backends = [] %}
+{% if haproxy_enable_default_backend | bool %}
+{% set _ = available_backends.append(haproxy_backend_name) %}
+{% endif %}
+{% for b in haproxy_named_backends_effective %}
+{% set _ = available_backends.append(b.name) %}
+{% endfor %}
+{% if haproxy_host_backends_effective | length > 0 %}
+{% for item in haproxy_host_backends_effective %}
+{% if item.backend in available_backends %}
+    use_backend {{ item.backend }} if { hdr(host) -i {{ item.host }} }
+{% endif %}
+{% endfor %}
+{% endif %}
+{% if haproxy_enable_security_headers | bool %}
+{% for hdr in haproxy_security_headers %}
+    http-response set-header {{ hdr.name }} "{{ hdr.value }}"
+{% endfor %}
+{% endif %}
+{% if haproxy_enable_quic | bool and (haproxy_enable_https_effective | default(haproxy_enable_https) | bool) and haproxy_enable_alt_svc | bool %}
+    http-response set-header alt-svc '{{ haproxy_alt_svc_value }}'
+{% endif %}
+{% if haproxy_enable_default_backend | bool %}
+    default_backend {{ haproxy_backend_name }}
+{% endif %}
+
+{% if haproxy_named_backends_effective | length == 0 %}
+backend {{ haproxy_backend_name }}
+    balance roundrobin
+{% for backend in haproxy_backends %}
+    server {{ backend.name }} {{ backend.address }}:{{ backend.port }} check
+{% endfor %}
+{% endif %}
+
+{% for backend in haproxy_named_backends_effective %}
+backend {{ backend.name }}
+{% if backend.mode is defined %}
+    mode {{ backend.mode }}
+{% endif %}
+{% if backend.balance is defined %}
+    balance {{ backend.balance }}
+{% endif %}
+{% for line in backend.extra_lines | default([]) %}
+    {{ line }}
+{% endfor %}
+{% for server in backend.servers | default([]) %}
+    server {{ server.name }} {{ server.address }}:{{ server.port }}{% if server.options is defined and server.options | length > 0 %} {{ server.options }}{% endif %}
+{% endfor %}
+{{ '\n' }}
+{% endfor %}
+
+{% if haproxy_enable_coraza_spoe | bool %}
+backend {{ haproxy_spoe_backend_name }}
+    mode tcp
+{% if haproxy_spoe_backend_balance | length > 0 %}
+    balance {{ haproxy_spoe_backend_balance }}
+{% endif %}
+{% if haproxy_spoe_backend_timeout_connect | length > 0 %}
+    timeout connect {{ haproxy_spoe_backend_timeout_connect }}
+{% endif %}
+{% if haproxy_spoe_backend_timeout_server | length > 0 %}
+    timeout server {{ haproxy_spoe_backend_timeout_server }}
+{% endif %}
+    server {{ haproxy_spoe_backend_server_name }} {{ haproxy_spoe_backend_host }}:{{ haproxy_spoe_backend_port }}{% if haproxy_spoe_backend_server_options | length > 0 %} {{ haproxy_spoe_backend_server_options }}{% endif %}
+{% endif %}

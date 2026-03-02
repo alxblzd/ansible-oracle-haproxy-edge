@@ -1,0 +1,25 @@
+---
+coraza_hardcoded:
+  spoa:
+    user: coraza-spoa
+    group: coraza-spoa
+    bind_address: 127.0.0.1
+    bind_port: 9000
+    app_name: haproxy_waf
+  paths:
+    config_dir: /etc/coraza-spoa
+    main_conf: /etc/coraza-spoa/coraza.conf
+    spoa_config: /etc/coraza-spoa/config.yaml
+    crs_setup: /etc/coraza-spoa/crs-setup.conf
+    rules_dir: /etc/coraza-spoa/rules
+    plugins_dir: /etc/coraza-spoa/plugins
+    exclusions: /etc/coraza-spoa/exclusions.conf
+    log_dir: /var/log/coraza-spoa
+    audit_log: /var/log/coraza-spoa/audit.log
+    agent_log: /var/log/coraza-spoa/coraza-agent.log
+    binary: /usr/bin/coraza-spoa
+  sources:
+    spoa_repo: https://github.com/corazawaf/coraza-spoa.git
+    spoa_src_dir: /usr/local/src/coraza-spoa
+    crs_repo: https://github.com/coreruleset/coreruleset.git
+    crs_repo_dir: /usr/local/src/coreruleset

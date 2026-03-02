@@ -1,0 +1,29 @@
+bind: {{ coraza_cfg.spoa.bind_address }}:{{ coraza_cfg.spoa.bind_port }}
+log_file: {{ coraza_cfg.spoa.log_file | default('/dev/stdout') }}
+log_level: {{ coraza_cfg.spoa.log_level }}
+log_format: {{ coraza_cfg.spoa.log_format | default('console', true) }}
+default_application: {{ coraza_cfg.spoa.app_name }}
+applications:
+{% for app in coraza_cfg.spoa.applications %}
+  - name: {{ app.name }}
+    directives: |
+{% if app.directives is defined %}
+{{ app.directives | indent(6, true) }}
+{% else %}
+      Include {{ coraza_cfg.paths.main_conf }}
+      Include {{ coraza_cfg.paths.crs_setup }}
+      Include {{ coraza_cfg.paths.plugins_dir }}/*-config.conf
+      Include {{ coraza_cfg.paths.plugins_dir }}/*-before.conf
+      Include {{ coraza_cfg.paths.exclusions }}
+      Include {{ coraza_cfg.paths.rules_dir }}/*.conf
+      Include {{ coraza_cfg.paths.plugins_dir }}/*-after.conf
+{% if coraza_cfg.plugins.include_custom_rules | default(false) | bool %}
+      Include {{ coraza_cfg.paths.config_dir }}/custom-rules.conf
+{% endif %}
+{% endif %}
+    response_check: {{ app.response_check | default(coraza_cfg.spoa.response_check_default) | bool | lower }}
+    transaction_ttl_ms: {{ app.transaction_ttl_ms | default(coraza_cfg.spoa.transaction_ttl_ms_default) }}
+    log_level: {{ app.log_level | default(coraza_cfg.spoa.log_level) }}
+    log_file: {{ app.log_file | default('/dev/stdout') }}
+    log_format: {{ app.log_format | default(coraza_cfg.spoa.log_format | default('console', true), true) }}
+{% endfor %}

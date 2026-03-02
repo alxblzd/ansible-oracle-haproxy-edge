@@ -1,0 +1,7 @@
+---
+# Oracle test VM (example values)
+wireguard_address: "10.10.1.12/24"
+wireguard_external_interface: "enp0s6"
+wireguard_private_key: ""
+wireguard_peers: []
+haproxy_enable_quic: true

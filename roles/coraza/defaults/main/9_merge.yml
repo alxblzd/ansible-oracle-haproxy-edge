@@ -1,0 +1,2 @@
+---
+coraza_cfg: "{{ coraza_hardcoded | combine(coraza_defaults, recursive=true) | combine(coraza | default({}), recursive=true) }}"

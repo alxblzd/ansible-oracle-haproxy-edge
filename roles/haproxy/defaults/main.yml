@@ -1,0 +1,135 @@
+---
+haproxy_install_variant: "awslc"
+haproxy_repo_key_path: "/usr/share/keyrings/HAPROXY-key-community.asc"
+haproxy_repo_key_url: "https://pks.haproxy.com/linux/community/RPM-GPG-KEY-HAProxy"
+haproxy_repo_file: "/etc/apt/sources.list.d/haproxy.list"
+haproxy_repo_channel: "ha33"
+haproxy_manage_systemd_unit: true
+haproxy_package_name_awslc: "haproxy-awslc"
+haproxy_package_name_standard: "haproxy"
+haproxy_require_quic_support: "{{ haproxy_enable_quic }}"
+haproxy_enable_arm_source_build: true
+haproxy_force_rebuild: false
+haproxy_source_version: "3.3.4"
+haproxy_source_target: "linux-glibc"
+haproxy_source_workdir: "/usr/local/src"
+haproxy_source_cc: "gcc"
+haproxy_source_err: "1"
+haproxy_source_debug_flags: ""
+haproxy_awslc_git_repo: "https://github.com/aws/aws-lc.git"
+haproxy_awslc_version: "v1.68.0"
+haproxy_awslc_prefix: "/opt/aws-lc"
+haproxy_awslc_src_dir: "{{ haproxy_source_workdir }}/aws-lc"
+haproxy_awslc_build_dir: "{{ haproxy_awslc_src_dir }}/build"
+
+haproxy_global_chroot: "/var/lib/haproxy"
+haproxy_global_user: "haproxy"
+haproxy_global_group: "haproxy"
+haproxy_use_journald_logging: true
+haproxy_global_daemon: false
+haproxy_global_stats_socket: "/run/haproxy/admin.sock mode 660 level admin expose-fd listeners"
+haproxy_global_stats_timeout: "30s"
+haproxy_global_nbthread: 2
+haproxy_set_account_thumbprint: false
+haproxy_account_thumbprint: ""
+haproxy_enable_modern_tls_defaults: true
+haproxy_tune_bufsize: 32768
+haproxy_set_ssl_dh_param: false
+haproxy_tune_ssl_dh_param: 4096
+haproxy_hard_stop_after: "15m"
+
+haproxy_frontend_name: "front_webservers"
+haproxy_frontend_bind: "*:80"
+haproxy_enable_https: true
+haproxy_https_cert_path: "/etc/haproxy/certs/"
+haproxy_auto_disable_https_if_cert_missing: true
+haproxy_https_bind: ":443 ssl crt /etc/haproxy/certs/ alpn h2,http/1.1"
+haproxy_enable_quic: false
+haproxy_enable_limited_quic: true
+haproxy_quic_bind: "quic4@:443 ssl crt /etc/haproxy/certs/ alpn h3"
+haproxy_enable_alt_svc: true
+haproxy_alt_svc_value: 'h3=":443"; ma=86400'
+haproxy_enable_http_to_https_redirect: true
+haproxy_enable_unique_id: true
+haproxy_set_real_ip_header: true
+haproxy_real_ip_header_name: "X-Real-IP"
+haproxy_enable_acme_challenge: true
+haproxy_acme_path_prefix: "/.well-known/acme-challenge/"
+haproxy_acme_response_template: "%[path,field(-1,/)].${ACCOUNT_THUMBPRINT}\\n"
+
+haproxy_enable_rate_limit: true
+haproxy_rate_table_size: "100k"
+haproxy_rate_table_expire: "10m"
+haproxy_rate_http_req_window: "10s"
+haproxy_rate_conn_window: "10s"
+haproxy_rate_tarpit_threshold: 1200
+haproxy_rate_deny_threshold: 600
+haproxy_rate_conn_threshold: 150
+haproxy_rate_deny_exclude_path_prefix: "/.well-known"
+
+haproxy_allowed_hosts: []
+haproxy_host_backends: []
+
+haproxy_enable_security_headers: true
+haproxy_request_headers:
+  - name: "X-Forwarded-For"
+    value: "%[src]"
+  - name: "X-Forwarded-Proto"
+    value: "https"
+    condition: "{ ssl_fc }"
+haproxy_security_headers:
+  - name: "Strict-Transport-Security"
+    value: "max-age=63072000; includeSubDomains;"
+  - name: "X-Content-Type-Options"
+    value: "nosniff"
+  - name: "X-Frame-Options"
+    value: "DENY"
+  - name: "Referrer-Policy"
+    value: "strict-origin-when-cross-origin"
+  - name: "Cross-Origin-Resource-Policy"
+    value: "same-origin"
+  - name: "Permissions-Policy"
+    value: "geolocation=(), microphone=()"
+
+haproxy_backend_name: "app_backend"
+haproxy_enable_default_backend: false
+haproxy_backends: []
+haproxy_named_backends: []
+haproxy_enable_userlist: true
+haproxy_userlist_name: "AuthUsers"
+haproxy_userlist_users: []
+haproxy_default_options:
+  - httplog
+  - dontlognull
+  - http-keep-alive
+haproxy_frontend_option_forwardfor: false
+haproxy_frontend_option_http_buffer_request: false
+haproxy_timeout_connect: "5s"
+haproxy_timeout_client: "5m"
+haproxy_timeout_server: "5m"
+haproxy_timeout_http_request: "30s"
+haproxy_timeout_http_keep_alive: "30s"
+haproxy_timeout_queue: "30s"
+haproxy_include_default_errorfiles: true
+
+haproxy_enable_coraza_spoe: true
+haproxy_spoe_config_path: "/etc/haproxy/coraza.cfg"
+haproxy_spoe_agent_name: "coraza-agent"
+haproxy_spoe_message_name: "coraza-req"
+haproxy_spoe_message_response_name: "coraza-res"
+haproxy_spoe_app_name: "haproxy_waf"
+haproxy_spoe_backend_name: "coraza-spoa"
+haproxy_spoe_backend_host: "127.0.0.1"
+haproxy_spoe_backend_port: 9000
+haproxy_spoe_backend_balance: "roundrobin"
+haproxy_spoe_backend_timeout_connect: "5s"
+haproxy_spoe_backend_timeout_server: "5m"
+haproxy_spoe_backend_server_name: "s1"
+haproxy_spoe_backend_server_options: ""
+haproxy_spoe_timeout_hello: "2s"
+haproxy_spoe_timeout_idle: "2m"
+haproxy_spoe_timeout_processing: "500ms"
+haproxy_spoe_use_txn_waf_app: false
+haproxy_spoe_txn_app_var: "txn.waf_app"
+haproxy_spoe_default_app: "haproxy_waf"
+haproxy_spoe_enable_response_check: false

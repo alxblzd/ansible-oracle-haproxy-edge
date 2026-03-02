@@ -1,0 +1,94 @@
+---
+- name: Install fail2ban
+  ansible.builtin.package:
+    name: "{{ fail2ban_package_name }}"
+    state: present
+  when: fail2ban_enabled | bool
+
+- name: Set Debian fail2ban defaults
+  ansible.builtin.set_fact:
+    fail2ban_banaction: "{{ fail2ban_banaction if (fail2ban_banaction | length > 0) else 'nftables' }}"
+    fail2ban_banaction_allports: "{{ fail2ban_banaction_allports if (fail2ban_banaction_allports | length > 0) else 'nftables[type=allports]' }}"
+  when:
+    - fail2ban_enabled | bool
+    - ansible_os_family == "Debian"
+
+- name: Render fail2ban local config
+  ansible.builtin.template:
+    src: fail2ban.local.j2
+    dest: /etc/fail2ban/fail2ban.local
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - fail2ban_enabled | bool
+    - fail2ban_manage_fail2ban_local | bool
+  notify: Restart fail2ban
+
+- name: Render jail local config
+  ansible.builtin.template:
+    src: jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    owner: root
+    group: root
+    mode: "0644"
+  when: fail2ban_enabled | bool
+  notify: Restart fail2ban
+
+- name: Render coraza fail2ban filter
+  ansible.builtin.template:
+    src: filter-coraza.conf.j2
+    dest: /etc/fail2ban/filter.d/coraza.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - fail2ban_enabled | bool
+    - fail2ban_coraza_enabled | bool
+  notify: Restart fail2ban
+
+- name: Render haproxy-rate fail2ban filter
+  ansible.builtin.template:
+    src: filter-haproxy-rate.conf.j2
+    dest: /etc/fail2ban/filter.d/haproxy-rate.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - fail2ban_enabled | bool
+    - fail2ban_haproxy_rate_enabled | bool
+  notify: Restart fail2ban
+
+- name: Enable and start fail2ban
+  ansible.builtin.service:
+    name: "{{ fail2ban_service_name }}"
+    state: started
+    enabled: true
+  when: fail2ban_enabled | bool
+
+- name: Reload fail2ban runtime configuration
+  ansible.builtin.command: fail2ban-client reload
+  changed_when: false
+  when: fail2ban_enabled | bool
+
+- name: Verify coraza jail is loaded
+  ansible.builtin.command: fail2ban-client status coraza
+  register: fail2ban_coraza_status
+  changed_when: false
+  retries: 3
+  delay: 1
+  until: fail2ban_coraza_status.rc == 0
+  when:
+    - fail2ban_enabled | bool
+    - fail2ban_coraza_enabled | bool
+
+- name: Verify haproxy-rate jail is loaded
+  ansible.builtin.command: fail2ban-client status haproxy-rate
+  register: fail2ban_haproxy_rate_status
+  changed_when: false
+  retries: 3
+  delay: 1
+  until: fail2ban_haproxy_rate_status.rc == 0
+  when:
+    - fail2ban_enabled | bool
+    - fail2ban_haproxy_rate_enabled | bool

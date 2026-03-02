@@ -1,0 +1,49 @@
+# -- Rule engine initialization ----------------------------------------------
+SecRuleEngine On
+
+# -- Request body handling ---------------------------------------------------
+SecRequestBodyAccess On
+
+SecRule REQUEST_HEADERS:Content-Type "^(?:application(?:/soap\\+|/)|text/)xml" \
+     "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
+
+SecRule REQUEST_HEADERS:Content-Type "^application/json" \
+     "id:'200001',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
+
+SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
+     "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
+
+SecRequestBodyLimit 13107200
+SecRequestBodyInMemoryLimit 131072
+SecRequestBodyLimitAction Reject
+
+SecRule REQBODY_ERROR "!@eq 0" \
+    "id:'200002', phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
+
+SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
+    "id:'200003',phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation.'"
+
+# -- Reverse proxy client IP handling ----------------------------------------
+{% if coraza_cfg.crs.real_ip_header | default('') | length > 0 %}
+SecAction "id:'200100',phase:1,pass,nolog,t:none,setvar:'tx.real_ip_header={{ coraza_cfg.crs.real_ip_header }}'"
+{% endif %}
+{% if coraza_cfg.crs.real_ip_from | default([]) | length > 0 %}
+SecAction "id:'200101',phase:1,pass,nolog,t:none,setvar:'tx.real_ip_from={{ coraza_cfg.crs.real_ip_from | join(',') }}'"
+{% endif %}
+
+# -- Response body handling --------------------------------------------------
+SecResponseBodyAccess On
+SecResponseBodyMimeType text/plain text/html text/xml
+SecResponseBodyLimit 524288
+SecResponseBodyLimitAction ProcessPartial
+
+# -- Filesystem configuration ------------------------------------------------
+SecDataDir /tmp/
+
+# -- Audit log configuration -------------------------------------------------
+SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^(?:(5|4)(0|1)[0-9])$"
+SecAuditLogParts ABIJDEFHZ
+SecAuditLogType Serial
+SecAuditLogFormat Native
+SecAuditLog {{ coraza_cfg.paths.audit_log }}

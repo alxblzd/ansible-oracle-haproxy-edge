@@ -1,0 +1,14 @@
+---
+galaxy_info:
+  role_name: wireguard
+  author: alex
+  description: Install and configure WireGuard
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - noble
+    - name: Debian
+      versions:
+        - trixie
+dependencies: []

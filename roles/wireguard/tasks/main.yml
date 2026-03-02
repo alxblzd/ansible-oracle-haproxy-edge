@@ -1,0 +1,73 @@
+---
+- name: Validate WireGuard required vars
+  ansible.builtin.assert:
+    that:
+      - wireguard_address | length > 0
+      - wireguard_private_key | length > 0
+      - wireguard_private_key != "CHANGE_ME"
+      - wireguard_private_key is match("^[A-Za-z0-9+/]{43}=$")
+    fail_msg: "WireGuard vars are invalid. Set a valid base64 private key (44 chars, ending with '=') in host/group vars."
+  when: wireguard_enabled | bool
+
+- name: Install WireGuard packages
+  ansible.builtin.apt:
+    name:
+      - wireguard
+      - wireguard-tools
+    state: present
+    update_cache: true
+  when: wireguard_enabled | bool
+
+- name: Ensure WireGuard directory exists
+  ansible.builtin.file:
+    path: /etc/wireguard
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: wireguard_enabled | bool
+
+- name: Allow inbound TCP ports for edge services
+  ansible.builtin.iptables:
+    chain: INPUT
+    action: insert
+    protocol: tcp
+    destination_port: "{{ item }}"
+    ctstate:
+      - NEW
+    jump: ACCEPT
+    comment: "managed by ansible wireguard role"
+  loop: "{{ wireguard_allowed_tcp_ports }}"
+  when:
+    - wireguard_enabled | bool
+    - wireguard_manage_input_firewall | bool
+
+- name: Allow inbound UDP ports for edge services and WireGuard
+  ansible.builtin.iptables:
+    chain: INPUT
+    action: insert
+    protocol: udp
+    destination_port: "{{ item }}"
+    jump: ACCEPT
+    comment: "managed by ansible wireguard role"
+  loop: "{{ wireguard_allowed_udp_ports }}"
+  when:
+    - wireguard_enabled | bool
+    - wireguard_manage_input_firewall | bool
+
+- name: Deploy WireGuard configuration
+  ansible.builtin.template:
+    src: wg.conf.j2
+    dest: "/etc/wireguard/{{ wireguard_interface }}.conf"
+    owner: root
+    group: root
+    mode: "0600"
+  when: wireguard_enabled | bool
+  notify: Restart wireguard
+
+- name: Enable and start WireGuard
+  ansible.builtin.service:
+    name: "wg-quick@{{ wireguard_interface }}"
+    enabled: true
+    state: started
+  when: wireguard_enabled | bool

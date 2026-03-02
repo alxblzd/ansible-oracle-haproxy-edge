@@ -1,0 +1,54 @@
+---
+fail2ban_enabled: true
+fail2ban_package_name: fail2ban
+fail2ban_service_name: fail2ban
+fail2ban_manage_fail2ban_local: false
+fail2ban_manage_default_section: true
+
+fail2ban_logtarget: /var/log/fail2ban.log
+fail2ban_loglevel: INFO
+
+fail2ban_ignoreself: true
+fail2ban_ignoreip:
+  - "127.0.0.1/8"
+  - "::1"
+fail2ban_bantime: 1d
+fail2ban_findtime: 10m
+fail2ban_maxretry: 5
+fail2ban_banaction: "nftables"
+fail2ban_banaction_allports: "nftables[type=allports]"
+
+fail2ban_sshd_enabled: true
+fail2ban_manage_sshd_jail: false
+fail2ban_sshd_port: ssh
+fail2ban_sshd_loglevel: INFO
+fail2ban_sshd_backend: systemd
+fail2ban_sshd_logpath: /var/log/auth.log
+fail2ban_sshd_journalmatch: "_SYSTEMD_UNIT=ssh.service + _COMM=sshd"
+fail2ban_sshd_maxretry: "{{ fail2ban_maxretry }}"
+fail2ban_sshd_findtime: "{{ fail2ban_findtime }}"
+fail2ban_sshd_bantime: "{{ fail2ban_bantime }}"
+
+fail2ban_coraza_enabled: true
+fail2ban_coraza_port: http,https
+fail2ban_coraza_logpath: /var/log/syslog
+fail2ban_coraza_banaction: ""
+fail2ban_coraza_actions:
+  - "nftables[type=allports, protocol=tcp, name=coraza-tcp]"
+  - "nftables[type=allports, protocol=udp, name=coraza-udp]"
+fail2ban_coraza_maxretry: 8
+fail2ban_coraza_findtime: 3600
+fail2ban_coraza_bantime: 86400
+
+fail2ban_haproxy_rate_enabled: true
+fail2ban_haproxy_rate_port: http,https
+fail2ban_haproxy_rate_backend: systemd
+fail2ban_haproxy_rate_logpath: /var/log/haproxy.log
+fail2ban_haproxy_rate_journalmatch: "_SYSTEMD_UNIT=haproxy.service"
+fail2ban_haproxy_rate_banaction: ""
+fail2ban_haproxy_rate_actions:
+  - "nftables[type=allports, protocol=tcp, name=haproxy-rate-tcp]"
+  - "nftables[type=allports, protocol=udp, name=haproxy-rate-udp]"
+fail2ban_haproxy_rate_maxretry: 30
+fail2ban_haproxy_rate_findtime: 60
+fail2ban_haproxy_rate_bantime: 3600

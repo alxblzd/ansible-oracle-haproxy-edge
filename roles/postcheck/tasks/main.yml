@@ -1,0 +1,196 @@
+---
+- name: Check WireGuard status output
+  ansible.builtin.command: "wg show {{ postcheck_wireguard_interface }}"
+  register: postcheck_wg_show
+  changed_when: false
+  failed_when: false
+  when: postcheck_enabled | bool
+
+- name: Check service active state
+  ansible.builtin.command: "systemctl is-active {{ item }}"
+  register: postcheck_service_states
+  changed_when: false
+  failed_when: false
+  loop: "{{ postcheck_services }}"
+  when: postcheck_enabled | bool
+
+- name: Check backend TCP reachability
+  ansible.builtin.wait_for:
+    host: "{{ item.host }}"
+    port: "{{ item.port }}"
+    timeout: "{{ postcheck_wait_timeout }}"
+    connect_timeout: "{{ postcheck_connect_timeout }}"
+    state: started
+  register: postcheck_backend_reachability
+  failed_when: false
+  changed_when: false
+  loop: "{{ postcheck_backend_targets }}"
+  when:
+    - postcheck_enabled | bool
+    - postcheck_backend_targets | length > 0
+
+- name: Check certificate expiry horizon
+  ansible.builtin.command: >
+    openssl x509 -checkend {{ postcheck_cert_checkend_seconds }} -noout
+    -in {{ item }}
+  register: postcheck_cert_checks
+  changed_when: false
+  failed_when: false
+  loop: "{{ postcheck_cert_files }}"
+  when:
+    - postcheck_enabled | bool
+    - postcheck_cert_files | length > 0
+
+- name: Build postcheck result lists
+  ansible.builtin.set_fact:
+    postcheck_failed_services: >-
+      {{
+        (postcheck_service_states.results | default([]))
+        | rejectattr('stdout', 'equalto', 'active')
+        | map(attribute='item')
+        | list
+      }}
+    postcheck_failed_backends: >-
+      {{
+        (postcheck_backend_reachability.results | default([]))
+        | selectattr('failed', 'defined')
+        | selectattr('failed')
+        | map(attribute='item')
+        | list
+      }}
+    postcheck_failed_certs: >-
+      {{
+        (postcheck_cert_checks.results | default([]))
+        | rejectattr('rc', 'equalto', 0)
+        | map(attribute='item')
+        | list
+      }}
+  when: postcheck_enabled | bool
+
+- name: Compute postcheck readiness
+  ansible.builtin.set_fact:
+    postcheck_wireguard_ok: >-
+      {{
+        (postcheck_wg_show.rc | default(1) == 0)
+        and ('latest handshake' in (postcheck_wg_show.stdout | default('')))
+      }}
+    postcheck_ready: >-
+      {{
+        ((postcheck_wg_show.rc | default(1) == 0)
+         and ('latest handshake' in (postcheck_wg_show.stdout | default(''))))
+        and ((postcheck_failed_services | default([])) | length == 0)
+        and ((postcheck_failed_backends | default([])) | length == 0)
+        and ((postcheck_failed_certs | default([])) | length == 0)
+      }}
+  when: postcheck_enabled | bool
+
+- name: Build effective WireGuard peers list
+  ansible.builtin.set_fact:
+    postcheck_wireguard_peers_effective: >-
+      {{
+        wireguard_peers
+        if (wireguard_peers is sequence and wireguard_peers is not string)
+        else (wireguard_peers | from_yaml)
+      }}
+  when:
+    - postcheck_enabled | bool
+    - postcheck_show_wireguard_helper | bool
+
+- name: Set current remote WireGuard peer values
+  ansible.builtin.set_fact:
+    postcheck_current_remote_peer: "{{ (postcheck_wireguard_peers_effective | default([]) | first) | default({}) }}"
+  when:
+    - postcheck_enabled | bool
+    - postcheck_show_wireguard_helper | bool
+
+- name: Compute local WireGuard public key from configured private key
+  ansible.builtin.shell: >
+    set -euo pipefail;
+    printf %s {{ wireguard_private_key | quote }} | wg pubkey
+  args:
+    executable: /bin/bash
+  register: postcheck_wg_public_from_private
+  changed_when: false
+  failed_when: false
+  when:
+    - postcheck_enabled | bool
+    - postcheck_show_wireguard_helper | bool
+    - wireguard_private_key | default('') | length > 0
+
+- name: Generate candidate WireGuard private key (informational)
+  ansible.builtin.command: wg genkey
+  register: postcheck_wg_candidate_private
+  changed_when: false
+  when:
+    - postcheck_enabled | bool
+    - postcheck_show_wireguard_helper | bool
+    - wireguard_private_key | default('') | length == 0
+
+- name: Generate candidate WireGuard public key (informational)
+  ansible.builtin.shell: >
+    set -euo pipefail;
+    printf %s {{ postcheck_wg_candidate_private.stdout | default('') | quote }} | wg pubkey
+  args:
+    executable: /bin/bash
+  register: postcheck_wg_candidate_public
+  changed_when: false
+  when:
+    - postcheck_enabled | bool
+    - postcheck_show_wireguard_helper | bool
+    - wireguard_private_key | default('') | length == 0
+
+- name: Generate candidate WireGuard preshared key (informational)
+  ansible.builtin.command: wg genpsk
+  register: postcheck_wg_candidate_psk
+  changed_when: false
+  when:
+    - postcheck_enabled | bool
+    - postcheck_show_wireguard_helper | bool
+    - (postcheck_current_remote_peer.preshared_key | default('')) | length == 0
+
+- name: Show WireGuard helper values for OPNsense migration
+  ansible.builtin.debug:
+    msg:
+      - "ON THE CURRENT VPS CONFIG:"
+      - "Remote peer endpoint (WAN:port): {{ postcheck_current_remote_peer.endpoint | default('MISSING (set endpoint in wireguard_peers[0].endpoint)') }}"
+      - "Remote peer allowed_ips: {{ postcheck_current_remote_peer.allowed_ips | default('MISSING (expected: ' ~ postcheck_wireguard_expected_allowed_ips ~ ')') }}"
+      - "Remote peer public_key: {{ postcheck_current_remote_peer.public_key | default('MISSING (set remote WireGuard public key)') }}"
+      - "Remote peer preshared_key: {{ (postcheck_current_remote_peer.preshared_key if postcheck_wireguard_print_sensitive else ('set' if (postcheck_current_remote_peer.preshared_key | default('') | length > 0) else 'MISSING')) | default('MISSING') }}"
+      - "Generated candidate private key (if missing): {{ postcheck_wg_candidate_private.stdout | default('n/a') if postcheck_wireguard_print_sensitive else ('generated' if (postcheck_wg_candidate_private is defined and postcheck_wg_candidate_private.stdout | default('') | length > 0) else 'n/a') }}"
+      - "Generated candidate preshared key (if missing): {{ postcheck_wg_candidate_psk.stdout | default('n/a') if postcheck_wireguard_print_sensitive else ('generated' if (postcheck_wg_candidate_psk is defined and postcheck_wg_candidate_psk.stdout | default('') | length > 0) else 'n/a') }}"
+  when:
+    - postcheck_enabled | bool
+    - postcheck_show_wireguard_helper | bool
+
+- name: Show postcheck summary
+  ansible.builtin.debug:
+    msg:
+      - "Postcheck ready: {{ postcheck_ready | default(false) | ternary('yes', 'no') }}"
+      - "WireGuard handshake: {{ postcheck_wireguard_ok | default(false) | ternary('ok', 'failed') }}"
+      - "Failed services: {{ postcheck_failed_services | default([]) | join(', ') if (postcheck_failed_services | default([]) | length > 0) else 'none' }}"
+      - "Failed backend targets: {{ postcheck_failed_backends | default([]) if (postcheck_failed_backends | default([]) | length > 0) else 'none' }}"
+      - "Failed cert checks: {{ postcheck_failed_certs | default([]) | join(', ') if (postcheck_failed_certs | default([]) | length > 0) else 'none' }}"
+  when: postcheck_enabled | bool
+
+- name: Show Peer Actions Pending
+  ansible.builtin.debug:
+    msg:
+      - "_ TO CONFIGURE ON THE REMOTE MEMBER"
+      - "Current VPS public key: {{ (postcheck_wg_public_from_private.stdout | default(postcheck_wg_candidate_public.stdout | default('MISSING'))) }}"
+      - "Current VPS endpoint address: {{ ansible_host | default('MISSING') }}"
+      - "Current VPS endpoint port: {{ wireguard_listen_port | default('MISSING') }}"
+      - "Current VPS tunnel IP: {{ postcheck_wireguard_peer_ip_32 }}"
+      - "Allowed IPs on remote peer: {{ postcheck_wireguard_peer_ip_32 }}"
+      - "Allow tunnel IP {{ postcheck_wireguard_peer_ip_32 }} to backend networks/services."
+  when:
+    - postcheck_enabled | bool
+    - postcheck_show_opnsense_actions | bool
+
+- name: Enforce successful postcheck
+  ansible.builtin.assert:
+    that:
+      - postcheck_ready | bool
+    fail_msg: "Postcheck failed. See summary above before migration/cutover."
+  when:
+    - postcheck_enabled | bool
+    - postcheck_require_success | bool

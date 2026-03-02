@@ -1,0 +1,33 @@
+---
+postcheck_enabled: true
+postcheck_require_success: false
+
+postcheck_wireguard_interface: "{{ wireguard_interface | default('wg0') }}"
+postcheck_services:
+  - "wg-quick@{{ postcheck_wireguard_interface }}"
+  - "haproxy"
+  - "coraza-spoa"
+  - "fail2ban"
+
+postcheck_backend_targets: []
+postcheck_wait_timeout: 4
+postcheck_connect_timeout: 2
+
+postcheck_cert_files: []
+postcheck_cert_checkend_seconds: 2592000
+
+postcheck_show_opnsense_actions: true
+postcheck_wireguard_peer_ip_32: >-
+  {{
+    ((wireguard_address | default('') | regex_replace('/.*$', '')) ~ '/32')
+    if (wireguard_address | default('') | length > 0)
+    else 'MISSING'
+  }}
+postcheck_opnsense_actions:
+  - "Add WireGuard peer for this VPS using the VPS public key."
+  - "Allow tunnel IP {{ postcheck_wireguard_peer_ip_32 }} to backend networks/services."
+
+# WireGuard migration helper output (informational only, no config changes).
+postcheck_show_wireguard_helper: true
+postcheck_wireguard_expected_allowed_ips: "10.0.80.0/24, 10.0.100.0/24"
+postcheck_wireguard_print_sensitive: false

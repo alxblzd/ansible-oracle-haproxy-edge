@@ -1,0 +1,32 @@
+[coraza]
+spoe-agent {{ haproxy_spoe_agent_name }}
+{% if haproxy_spoe_enable_response_check | bool %}
+    messages {{ haproxy_spoe_message_name }} {{ haproxy_spoe_message_response_name }}
+{% else %}
+    messages {{ haproxy_spoe_message_name }}
+{% endif %}
+    option var-prefix coraza
+    option set-on-error error
+    timeout hello {{ haproxy_spoe_timeout_hello }}
+    timeout idle {{ haproxy_spoe_timeout_idle }}
+    timeout processing {{ haproxy_spoe_timeout_processing }}
+    use-backend {{ haproxy_spoe_backend_name }}
+    log global
+
+spoe-message {{ haproxy_spoe_message_name }}
+{% if haproxy_spoe_use_txn_waf_app | bool %}
+    args app=var({{ haproxy_spoe_txn_app_var }}) id=unique-id src-ip=src src-port=src_port dst-ip=dst dst-port=dst_port method=method path=path query=query version=req.ver headers=req.hdrs body=req.body
+{% else %}
+    args app=str({{ haproxy_spoe_app_name }}) id=unique-id src-ip=src src-port=src_port dst-ip=dst dst-port=dst_port method=method path=path query=query version=req.ver headers=req.hdrs body=req.body
+{% endif %}
+    event on-frontend-http-request
+{% if haproxy_spoe_enable_response_check | bool %}
+
+spoe-message {{ haproxy_spoe_message_response_name }}
+{% if haproxy_spoe_use_txn_waf_app | bool %}
+    args app=var({{ haproxy_spoe_txn_app_var }}) id=var(txn.coraza.id) version=res.ver status=status headers=res.hdrs body=res.body
+{% else %}
+    args app=str({{ haproxy_spoe_app_name }}) id=var(txn.coraza.id) version=res.ver status=status headers=res.hdrs body=res.body
+{% endif %}
+    event on-http-response
+{% endif %}

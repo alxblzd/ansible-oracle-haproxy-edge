@@ -1,0 +1,370 @@
+---
+- name: Ensure supported OS for HAProxy role
+  ansible.builtin.assert:
+    that:
+      - >
+        (ansible_distribution == "Ubuntu" and ansible_distribution_release == "noble")
+        or
+        (ansible_distribution == "Debian" and ansible_distribution_release == "trixie")
+    fail_msg: "haproxy role targets Ubuntu 24.04 (noble) and Debian 13 (trixie)."
+
+- name: Resolve apt architecture for HAProxy repo
+  ansible.builtin.set_fact:
+    haproxy_arch_apt: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_architecture, 'amd64') }}"
+
+- name: Install HAProxy repository prerequisites
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - gnupg
+      - wget
+    state: present
+    update_cache: true
+
+- name: Ensure keyrings directory exists
+  ansible.builtin.file:
+    path: /usr/share/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download HAProxy community repository key
+  ansible.builtin.get_url:
+    url: "{{ haproxy_repo_key_url }}"
+    dest: "{{ haproxy_repo_key_path }}"
+    mode: "0644"
+
+- name: Configure HAProxy APT repository
+  ansible.builtin.copy:
+    dest: "{{ haproxy_repo_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      deb [arch={{ haproxy_arch_apt }} signed-by={{ haproxy_repo_key_path }}] https://www.haproxy.com/download/haproxy/performance/{{ 'ubuntu' if ansible_distribution == 'Ubuntu' else 'debian' }}/{{ haproxy_repo_channel }} {{ ansible_distribution_release }} main
+
+- name: Check availability of haproxy-awslc package
+  ansible.builtin.command: apt-cache show {{ haproxy_package_name_awslc }}
+  register: haproxy_awslc_availability
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: haproxy_install_variant == "awslc"
+
+- name: Compute awslc package availability
+  ansible.builtin.set_fact:
+    haproxy_awslc_package_available: "{{ (haproxy_awslc_availability.rc | default(1)) == 0 }}"
+
+- name: Select ARM source mode for awslc when package is unavailable
+  ansible.builtin.set_fact:
+    haproxy_arm_awslc_source_mode: >-
+      {{
+        (haproxy_enable_arm_source_build | bool)
+        and (ansible_architecture == 'aarch64')
+        and (haproxy_install_variant == 'awslc')
+        and (
+          (ansible_check_mode | bool)
+          or not (haproxy_awslc_package_available | bool)
+        )
+      }}
+
+- name: Collect HAProxy build capabilities (pre-install)
+  ansible.builtin.command: haproxy -vv
+  register: haproxy_version_info_pre
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Determine if ARM source build is required for awslc
+  ansible.builtin.set_fact:
+    haproxy_source_build_required: >-
+      {{
+        (haproxy_arm_awslc_source_mode | bool)
+        and
+        (
+          (haproxy_force_rebuild | bool)
+          or ('+openssl_awslc' not in ((haproxy_version_info_pre.stdout | default('')) | lower))
+        )
+      }}
+
+- name: Inform source mode selection on ARM when awslc package is unavailable
+  ansible.builtin.debug:
+    msg: >-
+      Package '{{ haproxy_package_name_awslc }}' is not available on this ARM host/repo.
+      Using source build path for AWS-LC HAProxy.
+  when: haproxy_arm_awslc_source_mode | bool
+
+- name: Compute effective HAProxy package
+  ansible.builtin.set_fact:
+    haproxy_package_effective: >-
+      {{
+        haproxy_package_name_awslc
+        if (haproxy_install_variant == 'awslc' and (haproxy_awslc_package_available | bool))
+        else haproxy_package_name_standard
+      }}
+
+- name: Warn when falling back from haproxy-awslc to standard haproxy package
+  ansible.builtin.debug:
+    msg: >-
+      Package '{{ haproxy_package_name_awslc }}' is not available on this host/repo.
+      Falling back to '{{ haproxy_package_name_standard }}'.
+  when:
+    - haproxy_install_variant == "awslc"
+    - not (haproxy_awslc_package_available | bool)
+    - not (haproxy_arm_awslc_source_mode | bool)
+
+- name: Install HAProxy package variant
+  ansible.builtin.apt:
+    update_cache: true
+    name: "{{ haproxy_package_effective }}"
+    state: present
+  when: not (haproxy_arm_awslc_source_mode | bool)
+
+- name: Install build dependencies for ARM source build
+  ansible.builtin.apt:
+    name:
+      - build-essential
+      - cmake
+      - git
+      - libpcre2-dev
+      - zlib1g-dev
+      - libsystemd-dev
+    state: present
+    update_cache: true
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Ensure source workdir exists
+  ansible.builtin.file:
+    path: "{{ haproxy_source_workdir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Checkout AWS-LC source
+  ansible.builtin.git:
+    repo: "{{ haproxy_awslc_git_repo }}"
+    dest: "{{ haproxy_awslc_src_dir }}"
+    version: "{{ haproxy_awslc_version }}"
+    update: true
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Configure AWS-LC build
+  ansible.builtin.command:
+    cmd: >-
+      cmake -S {{ haproxy_awslc_src_dir }}
+      -B {{ haproxy_awslc_build_dir }}
+      -DCMAKE_BUILD_TYPE=Release
+      -DCMAKE_INSTALL_PREFIX={{ haproxy_awslc_prefix }}
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Build AWS-LC
+  ansible.builtin.command:
+    cmd: cmake --build {{ haproxy_awslc_build_dir }} --parallel {{ ansible_processor_vcpus | default(2) }}
+    creates: "{{ haproxy_awslc_build_dir }}/crypto/libcrypto.so"
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Install AWS-LC
+  ansible.builtin.command:
+    cmd: cmake --install {{ haproxy_awslc_build_dir }}
+    creates: "{{ haproxy_awslc_prefix }}/lib/libcrypto.so"
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Download HAProxy source tarball
+  ansible.builtin.get_url:
+    url: "https://www.haproxy.org/download/3.3/src/haproxy-{{ haproxy_source_version }}.tar.gz"
+    dest: "{{ haproxy_source_workdir }}/haproxy-{{ haproxy_source_version }}.tar.gz"
+    mode: "0644"
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Extract HAProxy source tarball
+  ansible.builtin.unarchive:
+    src: "{{ haproxy_source_workdir }}/haproxy-{{ haproxy_source_version }}.tar.gz"
+    dest: "{{ haproxy_source_workdir }}"
+    remote_src: true
+    creates: "{{ haproxy_source_workdir }}/haproxy-{{ haproxy_source_version }}/Makefile"
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Build HAProxy from source with AWS-LC and QUIC
+  ansible.builtin.command:
+    cmd: >-
+      make -j {{ ansible_processor_vcpus | default(2) }}
+      ERR={{ haproxy_source_err }}
+      CC={{ haproxy_source_cc }}
+      TARGET={{ haproxy_source_target }}
+      USE_OPENSSL_AWSLC=1
+      USE_QUIC=1
+      USE_PCRE2=1
+      USE_ZLIB=1
+      SSL_INC={{ haproxy_awslc_prefix }}/include
+      SSL_LIB={{ haproxy_awslc_prefix }}/lib
+      ADDLIB=-Wl,-rpath,{{ haproxy_awslc_prefix }}/lib
+      DEBUG='{{ haproxy_source_debug_flags }}'
+    chdir: "{{ haproxy_source_workdir }}/haproxy-{{ haproxy_source_version }}"
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Install HAProxy built from source
+  ansible.builtin.command:
+    cmd: make install PREFIX=/usr SBINDIR=/usr/sbin
+    chdir: "{{ haproxy_source_workdir }}/haproxy-{{ haproxy_source_version }}"
+  when:
+    - haproxy_source_build_required | bool
+    - not ansible_check_mode
+
+- name: Ensure HAProxy runtime group exists
+  ansible.builtin.group:
+    name: "{{ haproxy_global_group }}"
+    system: true
+    state: present
+
+- name: Ensure HAProxy runtime user exists
+  ansible.builtin.user:
+    name: "{{ haproxy_global_user }}"
+    group: "{{ haproxy_global_group }}"
+    system: true
+    create_home: false
+    home: "{{ haproxy_global_chroot }}"
+    shell: /usr/sbin/nologin
+    state: present
+
+- name: Ensure HAProxy chroot directory exists
+  ansible.builtin.file:
+    path: "{{ haproxy_global_chroot }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Collect HAProxy build capabilities
+  ansible.builtin.command: haproxy -vv
+  register: haproxy_version_info
+  changed_when: false
+  check_mode: false
+
+- name: Ensure AWS-LC capability is present when awslc variant is requested
+  ansible.builtin.assert:
+    that:
+      - "'+openssl_awslc' in (haproxy_version_info.stdout | lower)"
+    fail_msg: >-
+      AWS-LC build was requested (haproxy_install_variant=awslc) but this HAProxy binary is not built with AWS-LC.
+      Check source build/install logs and rerun the role.
+  when: haproxy_install_variant == "awslc"
+
+- name: Ensure QUIC capability is present when enabled
+  ansible.builtin.assert:
+    that:
+      - "'quic' in (haproxy_version_info.stdout | lower)"
+    fail_msg: >-
+      QUIC was requested (haproxy_enable_quic=true) but this HAProxy build does not advertise QUIC support.
+      Install a QUIC-capable haproxy-awslc package or set haproxy_enable_quic=false.
+  when:
+    - haproxy_require_quic_support | bool
+
+- name: Check HAProxy TLS certificate path
+  ansible.builtin.stat:
+    path: "{{ haproxy_https_cert_path }}"
+  register: haproxy_https_cert_path_stat
+  when: haproxy_enable_https | bool
+
+- name: Fail when HTTPS is enabled and cert path is missing
+  ansible.builtin.fail:
+    msg: "HAProxy HTTPS is enabled but certificate path '{{ haproxy_https_cert_path }}' does not exist."
+  when:
+    - haproxy_enable_https | bool
+    - not (haproxy_https_cert_path_stat.stat.exists | default(false))
+    - not (haproxy_auto_disable_https_if_cert_missing | bool)
+
+- name: Compute effective HTTPS state
+  ansible.builtin.set_fact:
+    haproxy_enable_https_effective: "{{ (haproxy_enable_https | bool) and (((haproxy_https_cert_path_stat.stat.exists | default(false)) if (haproxy_https_cert_path_stat is defined) else false) or not (haproxy_auto_disable_https_if_cert_missing | bool)) }}"
+
+- name: Warn when HTTPS is auto-disabled due to missing cert path
+  ansible.builtin.debug:
+    msg: "HAProxy HTTPS disabled on this host because '{{ haproxy_https_cert_path }}' is missing."
+  when:
+    - haproxy_enable_https | bool
+    - not (haproxy_enable_https_effective | bool)
+
+- name: Check HAProxy default errorfiles directory
+  ansible.builtin.stat:
+    path: /etc/haproxy/errors
+  register: haproxy_errors_dir_stat
+
+- name: Compute effective errorfile include state
+  ansible.builtin.set_fact:
+    haproxy_include_default_errorfiles_effective: "{{ (haproxy_include_default_errorfiles | bool) and (haproxy_errors_dir_stat.stat.isdir | default(false)) }}"
+
+- name: Warn when default errorfiles are auto-disabled
+  ansible.builtin.debug:
+    msg: >-
+      HAProxy default errorfiles disabled on this host because '/etc/haproxy/errors' is missing.
+  when:
+    - haproxy_include_default_errorfiles | bool
+    - not (haproxy_include_default_errorfiles_effective | bool)
+
+- name: Deploy SPOE config for Coraza
+  ansible.builtin.template:
+    src: coraza.cfg.j2
+    dest: "{{ haproxy_spoe_config_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: haproxy_enable_coraza_spoe | bool
+  notify: Reload haproxy
+
+- name: Deploy HAProxy configuration
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "haproxy -c -f %s"
+  notify: Reload haproxy
+
+- name: Deploy HAProxy systemd unit
+  ansible.builtin.template:
+    src: haproxy.service.j2
+    dest: /etc/systemd/system/haproxy.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: haproxy_manage_systemd_unit | bool
+  register: haproxy_systemd_unit
+
+- name: Reload systemd after HAProxy unit change
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when:
+    - haproxy_manage_systemd_unit | bool
+    - haproxy_systemd_unit is changed
+
+- name: Validate HAProxy configuration
+  ansible.builtin.command: haproxy -c -f /etc/haproxy/haproxy.cfg
+  changed_when: false
+
+- name: Enable and start HAProxy
+  ansible.builtin.service:
+    name: haproxy
+    enabled: true
+    state: started

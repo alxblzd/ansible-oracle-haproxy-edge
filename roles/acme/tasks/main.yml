@@ -1,0 +1,334 @@
+---
+- name: Ensure supported OS for ACME role
+  ansible.builtin.assert:
+    that:
+      - >
+        (ansible_distribution == "Ubuntu" and ansible_distribution_release == "noble")
+        or
+        (ansible_distribution == "Debian" and ansible_distribution_release == "trixie")
+    fail_msg: "acme role targets Ubuntu 24.04 (noble) and Debian 13 (trixie)."
+  when: acme_enabled | bool
+
+- name: Validate ACME required vars
+  ansible.builtin.assert:
+    that:
+      - (acme_domains | length > 0) or (acme_certificates | length > 0)
+      - acme_cloudflare_api_token | length > 0
+      - acme_dns_provider == "dns_cf"
+    fail_msg: "Set acme_domains and vault_cloudflare_api_token before enabling acme role."
+  when: acme_enabled | bool
+
+- name: Build effective ACME certificate list from acme_domains
+  ansible.builtin.set_fact:
+    acme_certificates_effective: "{{ acme_certificates_effective | default([]) + [ {'name': item, 'domains': [item], 'pem_name': item} ] }}"
+  loop: "{{ acme_domains }}"
+  when:
+    - acme_enabled | bool
+    - acme_certificates | length == 0
+
+- name: Build effective ACME certificate list from acme_certificates
+  ansible.builtin.set_fact:
+    acme_certificates_effective: "{{ acme_certificates }}"
+  when:
+    - acme_enabled | bool
+    - acme_certificates | length > 0
+
+- name: Validate effective ACME certificate definitions
+  ansible.builtin.assert:
+    that:
+      - item.domains is defined
+      - item.domains | length > 0
+    fail_msg: "Each acme_certificates entry must define a non-empty domains list."
+  loop: "{{ acme_certificates_effective | default([]) }}"
+  loop_control:
+    label: "{{ item.name | default(item.domains[0]) }}"
+  when: acme_enabled | bool
+
+- name: Install ACME dependencies
+  ansible.builtin.apt:
+    name:
+      - git
+      - curl
+      - socat
+      - openssl
+    state: present
+    update_cache: true
+  when: acme_enabled | bool
+
+- name: Ensure ACME group exists
+  ansible.builtin.group:
+    name: "{{ acme_group }}"
+    state: present
+    system: true
+  when: acme_enabled | bool
+
+- name: Ensure ACME user exists
+  ansible.builtin.user:
+    name: "{{ acme_user }}"
+    group: "{{ acme_group }}"
+    home: "{{ acme_home | dirname }}"
+    shell: /usr/sbin/nologin
+    system: true
+    create_home: true
+  when: acme_enabled | bool
+
+- name: Ensure ACME state directory exists
+  ansible.builtin.file:
+    path: "{{ acme_home }}"
+    state: directory
+    owner: "{{ acme_user }}"
+    group: "{{ acme_group }}"
+    mode: "0750"
+  when: acme_enabled | bool
+
+- name: Check if HAProxy group exists
+  ansible.builtin.getent:
+    database: group
+    key: haproxy
+  register: acme_haproxy_group_getent
+  failed_when: false
+  when: acme_enabled | bool
+
+- name: Compute certificate directory group owner
+  ansible.builtin.set_fact:
+    acme_haproxy_cert_group_effective: >-
+      {{
+        'haproxy'
+        if (acme_haproxy_group_getent.ansible_facts.getent_group is defined and
+            acme_haproxy_group_getent.ansible_facts.getent_group.haproxy is defined)
+        else 'root'
+      }}
+  when: acme_enabled | bool
+
+- name: Ensure HAProxy cert directory exists
+  ansible.builtin.file:
+    path: "{{ acme_haproxy_cert_dir }}"
+    state: directory
+    owner: root
+    group: "{{ acme_haproxy_cert_group_effective }}"
+    mode: "0750"
+  when: acme_enabled | bool
+
+- name: Check local firewall helper presence
+  ansible.builtin.stat:
+    path: "{{ acme_firewall_helper_path }}"
+  register: acme_firewall_helper
+  when: acme_enabled | bool
+
+- name: ACME network operations with firewall maintenance mode
+  when: acme_enabled | bool
+  block:
+    - name: Switch firewall to maintenance mode
+      ansible.builtin.command: "{{ acme_firewall_helper_path }} {{ acme_firewall_mode_open }}"
+      changed_when: false
+      when:
+        - acme_firewall_manage | bool
+        - acme_firewall_helper.stat.exists | default(false)
+
+    - name: Verify required egress endpoints
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        method: GET
+        timeout: "{{ acme_egress_check_timeout }}"
+        return_content: false
+        status_code: [200, 301, 302, 400, 401, 403]
+      register: acme_egress_required_check
+      retries: "{{ acme_egress_check_retries }}"
+      delay: "{{ acme_egress_check_delay }}"
+      until: acme_egress_required_check is succeeded
+      loop: "{{ acme_egress_check_required_urls | default(acme_egress_check_urls | default([])) }}"
+      loop_control:
+        label: "{{ item }}"
+      when: acme_firewall_manage | bool
+
+    - name: Verify optional egress endpoints (best effort)
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        method: GET
+        timeout: "{{ acme_egress_check_timeout }}"
+        return_content: false
+        status_code: [200, 301, 302, 400, 401, 403, 500, 502, 503, 504]
+      register: acme_egress_optional_check
+      failed_when: false
+      loop: "{{ acme_egress_check_optional_urls | default([]) }}"
+      loop_control:
+        label: "{{ item }}"
+      when: acme_firewall_manage | bool
+
+    - name: Checkout acme.sh source
+      ansible.builtin.git:
+        repo: "{{ acme_git_repo }}"
+        dest: "{{ acme_install_dir }}"
+        version: "{{ acme_git_version }}"
+
+    - name: Install acme.sh client
+      ansible.builtin.command: >
+        {{ acme_install_dir }}/acme.sh --install
+        --home {{ acme_home }}
+        --config-home {{ acme_home }}
+        {% if acme_account_email | length > 0 %}
+        --accountemail {{ acme_account_email }}
+        {% endif %}
+      args:
+        creates: "{{ acme_home }}/acme.sh"
+        chdir: "{{ acme_install_dir }}"
+
+    - name: Issue or renew certificates with Cloudflare DNS-01
+      ansible.builtin.shell: >
+        {{ acme_home }}/acme.sh
+        --home {{ acme_home }}
+        --config-home {{ acme_home }}
+        --server {{ acme_server }}
+        --issue
+        --dns {{ acme_dns_provider }}
+        --keylength {{ acme_keylength }}
+        {{ item.domains | map('quote') | map('regex_replace', '^', '-d ') | join(' ') }}
+      environment:
+        CF_Token: "{{ acme_cloudflare_api_token }}"
+        CF_Zone_ID: "{{ acme_cloudflare_zone_id if (acme_cloudflare_zone_id | length > 0) else omit }}"
+        CF_Account_ID: "{{ acme_cloudflare_account_id if (acme_cloudflare_account_id | length > 0) else omit }}"
+      register: acme_issue_result
+      changed_when: >
+        ('Cert success' in acme_issue_result.stdout)
+        or ('Your cert is in' in acme_issue_result.stdout)
+        or ('Cert success' in acme_issue_result.stderr)
+        or ('Your cert is in' in acme_issue_result.stderr)
+      failed_when: >
+        (acme_issue_result.rc != 0)
+        and ('Domains not changed.' not in acme_issue_result.stdout)
+        and ('Skipping. Next renewal time is:' not in acme_issue_result.stdout)
+      loop: "{{ acme_certificates_effective }}"
+      loop_control:
+        label: "{{ item.name | default(item.domains[0]) }}"
+
+    - name: Deploy certificates to HAProxy
+      ansible.builtin.command: >
+        {{ acme_home }}/acme.sh
+        --home {{ acme_home }}
+        --config-home {{ acme_home }}
+        --server {{ acme_server }}
+        --deploy
+        -d {{ item.domains[0] }}
+        --deploy-hook haproxy
+      environment:
+        DEPLOY_HAPROXY_PEM_PATH: "{{ acme_haproxy_cert_dir }}"
+        DEPLOY_HAPROXY_HOT_UPDATE: "{{ acme_haproxy_hot_update }}"
+        DEPLOY_HAPROXY_STATS_SOCKET: "{{ acme_haproxy_stats_socket }}"
+      register: acme_deploy_result
+      changed_when: >
+        ('success' in (acme_deploy_result.stdout | lower))
+        or ('success' in (acme_deploy_result.stderr | lower))
+        or ('moving new certificate into place' in (acme_deploy_result.stdout | lower))
+        or ('creating new certificate' in (acme_deploy_result.stdout | lower))
+      failed_when: >
+        (acme_deploy_result.rc != 0)
+        and
+        ("couldn't find '" ~ acme_haproxy_cert_dir ~ "' in haproxy 'show ssl crt-list'" not in (acme_deploy_result.stderr | lower))
+      loop: "{{ acme_certificates_effective }}"
+      loop_control:
+        label: "{{ item.name | default(item.domains[0]) }}"
+      notify: Reload haproxy
+  always:
+    - name: Restore firewall to strict mode
+      ansible.builtin.command: "{{ acme_firewall_helper_path }} {{ acme_firewall_mode_close }}"
+      changed_when: false
+      when:
+        - acme_enabled | bool
+        - acme_firewall_manage | bool
+        - acme_firewall_helper.stat.exists | default(false)
+
+- name: Deploy ACME renew helper script
+  ansible.builtin.template:
+    src: acme-renew.sh.j2
+    dest: /usr/local/sbin/acme-renew
+    owner: root
+    group: root
+    mode: "0750"
+  when: acme_enabled | bool
+
+- name: Ensure ACME renew cron exists
+  ansible.builtin.cron:
+    name: "ACME renewal"
+    user: "{{ acme_renew_cron_user }}"
+    minute: "{{ acme_renew_cron_minute }}"
+    hour: "{{ acme_renew_cron_hour }}"
+    job: "/usr/local/sbin/acme-renew > /dev/null 2>&1"
+  when: acme_enabled | bool
+
+- name: Validate certificate expiry horizon
+  ansible.builtin.command: >
+    openssl x509 -checkend {{ acme_checkend_seconds }} -noout
+    -in {{ acme_haproxy_cert_dir }}/{{ item.pem_name | default(item.domains[0]) }}.pem
+  register: acme_cert_check
+  changed_when: false
+  failed_when: acme_fail_if_expiring | bool and acme_cert_check.rc != 0
+  loop: "{{ acme_certificates_effective }}"
+  loop_control:
+    label: "{{ item.name | default(item.domains[0]) }}"
+  when:
+    - acme_enabled | bool
+    - acme_validate_after_deploy | bool
+
+- name: Build managed certificate filename list
+  ansible.builtin.set_fact:
+    acme_managed_pem_files: "{{ (acme_managed_pem_files | default([])) + [ (item.pem_name | default(item.domains[0])) ~ '.pem' ] }}"
+  loop: "{{ acme_certificates_effective }}"
+  loop_control:
+    label: "{{ item.name | default(item.domains[0]) }}"
+  when:
+    - acme_enabled | bool
+    - acme_prune_unmanaged_certs | bool
+
+- name: Check managed certificate files existence
+  ansible.builtin.stat:
+    path: "{{ acme_haproxy_cert_dir }}/{{ item.pem_name | default(item.domains[0]) }}.pem"
+  register: acme_managed_cert_stats
+  loop: "{{ acme_certificates_effective }}"
+  loop_control:
+    label: "{{ item.name | default(item.domains[0]) }}"
+  when: acme_enabled | bool
+
+- name: Enforce strict permissions on managed certificate files
+  ansible.builtin.file:
+    path: "{{ item.stat.path }}"
+    state: file
+    owner: root
+    group: "{{ acme_haproxy_cert_group_effective | default('root') }}"
+    mode: "{{ acme_haproxy_cert_mode }}"
+  loop: "{{ acme_managed_cert_stats.results | default([]) }}"
+  loop_control:
+    label: "{{ item.stat.path | default('missing-cert') }}"
+  when:
+    - acme_enabled | bool
+    - item.stat.exists | default(false)
+
+- name: Find current certificate files in HAProxy cert dir
+  ansible.builtin.find:
+    paths: "{{ acme_haproxy_cert_dir }}"
+    patterns: "*.pem"
+    file_type: file
+  register: acme_current_cert_files
+  when:
+    - acme_enabled | bool
+    - acme_prune_unmanaged_certs | bool
+
+- name: Remove unmanaged certificate files
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ acme_current_cert_files.files | default([]) }}"
+  when:
+    - acme_enabled | bool
+    - acme_prune_unmanaged_certs | bool
+    - (item.path | basename) not in ((acme_managed_pem_files | default([])) + (acme_prune_keep_files | default([])))
+  notify: Reload haproxy
+
+- name: Remove legacy certificate files
+  ansible.builtin.file:
+    path: "{{ acme_haproxy_cert_dir }}/{{ item }}"
+    state: absent
+  loop: "{{ acme_remove_cert_files }}"
+  when:
+    - acme_enabled | bool
+    - acme_remove_cert_files | length > 0
+  notify: Reload haproxy

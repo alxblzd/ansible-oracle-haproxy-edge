@@ -1,0 +1,56 @@
+---
+acme_enabled: false
+
+acme_user: acme
+acme_group: acme
+acme_home: /var/lib/acme/.acme.sh
+acme_install_dir: /opt/acme.sh
+acme_git_repo: https://github.com/acmesh-official/acme.sh.git
+acme_git_version: master
+
+acme_account_email: ""
+acme_server: letsencrypt
+acme_keylength: ec-256
+acme_domains: []
+acme_certificates: []
+
+acme_dns_provider: dns_cf
+acme_cloudflare_api_token: "{{ vault_cloudflare_api_token | default('') }}"
+acme_cloudflare_zone_id: ""
+acme_cloudflare_account_id: ""
+
+acme_haproxy_cert_dir: /etc/haproxy/certs
+acme_haproxy_stats_socket: /var/run/haproxy/admin.sock
+acme_haproxy_hot_update: "yes"
+acme_haproxy_cert_mode: "0640"
+
+# Local firewall helper integration (if present on host).
+acme_firewall_manage: true
+acme_firewall_helper_path: /usr/local/bin/firewall.sh
+acme_firewall_mode_open: maintenance
+acme_firewall_mode_close: strict
+acme_egress_check_urls:
+  - https://api.cloudflare.com/client/v4/user/tokens/verify
+  - https://acme-v02.api.letsencrypt.org/directory
+  - https://github.com
+acme_egress_check_required_urls:
+  - https://api.cloudflare.com/client/v4/user/tokens/verify
+  - https://acme-v02.api.letsencrypt.org/directory
+acme_egress_check_optional_urls:
+  - https://github.com
+acme_egress_check_timeout: 12
+acme_egress_check_retries: 3
+acme_egress_check_delay: 2
+
+acme_renew_cron_user: root
+acme_renew_cron_minute: "48"
+acme_renew_cron_hour: "15"
+
+acme_validate_after_deploy: true
+acme_checkend_seconds: 2592000
+acme_fail_if_expiring: true
+
+# Optional explicit cleanup for legacy per-domain cert files in HAProxy cert dir.
+acme_remove_cert_files: []
+acme_prune_unmanaged_certs: false
+acme_prune_keep_files: []

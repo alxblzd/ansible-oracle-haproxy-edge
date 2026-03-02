@@ -1,0 +1,19 @@
+---
+wireguard_enabled: true
+wireguard_interface: wg0
+wireguard_address: "10.9.0.1/24"
+wireguard_listen_port: 3452
+wireguard_private_key: ""
+wireguard_peers: []
+wireguard_enable_nat: true
+wireguard_external_interface: "eth0"
+wireguard_post_up: ""
+wireguard_post_down: ""
+wireguard_manage_input_firewall: true
+wireguard_allowed_tcp_ports:
+  - 22
+  - 80
+  - 443
+wireguard_allowed_udp_ports:
+  - 443
+  - "{{ wireguard_listen_port }}"

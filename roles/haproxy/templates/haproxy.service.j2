@@ -1,0 +1,22 @@
+[Unit]
+Description=HAProxy Load Balancer
+Documentation=man:haproxy(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+Environment=CONFIG=/etc/haproxy/haproxy.cfg
+Environment=PIDFILE=/run/haproxy.pid
+ExecStartPre=/usr/sbin/haproxy -c -q -f ${CONFIG}
+ExecStart=/usr/sbin/haproxy -Ws -f ${CONFIG} -p ${PIDFILE}
+ExecReload=/usr/sbin/haproxy -c -q -f ${CONFIG}
+ExecReload=/bin/kill -USR2 $MAINPID
+KillMode=mixed
+Restart=always
+SuccessExitStatus=143
+RuntimeDirectory=haproxy
+RuntimeDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Coraza SPOA Service
+After=network.target
+
+[Service]
+Type=simple
+User={{ coraza_cfg.spoa.user }}
+Group={{ coraza_cfg.spoa.group }}
+ExecStart={{ coraza_cfg.paths.binary }} -config {{ coraza_cfg.paths.spoa_config }}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

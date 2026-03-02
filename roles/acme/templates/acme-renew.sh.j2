@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export CF_Token="{{ acme_cloudflare_api_token }}"
+
+"{{ acme_home }}/acme.sh" --cron --home "{{ acme_home }}" --config-home "{{ acme_home }}"

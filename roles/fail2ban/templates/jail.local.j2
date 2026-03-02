@@ -1,0 +1,74 @@
+{%- if fail2ban_manage_default_section | bool %}
+[DEFAULT]
+ignoreself = {{ fail2ban_ignoreself | ternary("true", "false") }}
+ignoreip = {{ fail2ban_ignoreip | join(" ") }}
+bantime = {{ fail2ban_bantime }}
+findtime = {{ fail2ban_findtime }}
+maxretry = {{ fail2ban_maxretry }}
+{% if fail2ban_banaction | length > 0 %}
+banaction = {{ fail2ban_banaction }}
+{% endif %}
+{% if fail2ban_banaction_allports | length > 0 %}
+banaction_allports = {{ fail2ban_banaction_allports }}
+{% endif %}
+{% endif -%}
+
+{% if fail2ban_manage_sshd_jail | bool %}
+[sshd]
+enabled = {{ fail2ban_sshd_enabled | ternary("true", "false") }}
+port = {{ fail2ban_sshd_port }}
+backend = {{ fail2ban_sshd_backend }}
+{% if fail2ban_sshd_backend != "systemd" %}
+logpath = {{ fail2ban_sshd_logpath }}
+{% endif %}
+{% if fail2ban_sshd_journalmatch | length > 0 %}
+journalmatch = {{ fail2ban_sshd_journalmatch }}
+{% endif %}
+maxretry = {{ fail2ban_sshd_maxretry }}
+findtime = {{ fail2ban_sshd_findtime }}
+bantime = {{ fail2ban_sshd_bantime }}
+{% endif %}
+
+{% if fail2ban_coraza_enabled | bool %}
+[coraza]
+enabled = true
+port = {{ fail2ban_coraza_port }}
+filter = coraza
+logpath = {{ fail2ban_coraza_logpath }}
+{% if fail2ban_coraza_actions is defined and (fail2ban_coraza_actions | length > 0) %}
+action = {{ fail2ban_coraza_actions[0] }}
+{% for _action in fail2ban_coraza_actions[1:] %}
+         {{ _action }}
+{% endfor %}
+{% elif fail2ban_coraza_banaction | length > 0 %}
+banaction = {{ fail2ban_coraza_banaction }}
+{% endif %}
+maxretry = {{ fail2ban_coraza_maxretry }}
+findtime = {{ fail2ban_coraza_findtime }}
+bantime = {{ fail2ban_coraza_bantime }}
+{% endif %}
+
+{% if fail2ban_haproxy_rate_enabled | bool %}
+[haproxy-rate]
+enabled = true
+port = {{ fail2ban_haproxy_rate_port }}
+filter = haproxy-rate
+backend = {{ fail2ban_haproxy_rate_backend }}
+{% if fail2ban_haproxy_rate_backend != "systemd" %}
+logpath = {{ fail2ban_haproxy_rate_logpath }}
+{% endif %}
+{% if fail2ban_haproxy_rate_journalmatch | length > 0 %}
+journalmatch = {{ fail2ban_haproxy_rate_journalmatch }}
+{% endif %}
+{% if fail2ban_haproxy_rate_actions is defined and (fail2ban_haproxy_rate_actions | length > 0) %}
+action = {{ fail2ban_haproxy_rate_actions[0] }}
+{% for _action in fail2ban_haproxy_rate_actions[1:] %}
+         {{ _action }}
+{% endfor %}
+{% elif fail2ban_haproxy_rate_banaction | length > 0 %}
+banaction = {{ fail2ban_haproxy_rate_banaction }}
+{% endif %}
+maxretry = {{ fail2ban_haproxy_rate_maxretry }}
+findtime = {{ fail2ban_haproxy_rate_findtime }}
+bantime = {{ fail2ban_haproxy_rate_bantime }}
+{% endif %}

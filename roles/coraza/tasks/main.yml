@@ -1,0 +1,316 @@
+---
+- name: Load Coraza hardcoded defaults
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/defaults/main/0_hardcoded.yml"
+
+- name: Load Coraza user defaults
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/defaults/main/1_main.yml"
+
+- name: Load Coraza merged config
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/defaults/main/9_merge.yml"
+
+- name: Ensure supported OS for Coraza role
+  ansible.builtin.assert:
+    that:
+      - >
+        (ansible_distribution == "Ubuntu" and ansible_distribution_release == "noble")
+        or
+        (ansible_distribution == "Debian" and ansible_distribution_release == "trixie")
+    fail_msg: "coraza role targets Ubuntu 24.04 (noble) and Debian 13 (trixie)."
+
+- name: Resolve architecture label
+  ansible.builtin.set_fact:
+    coraza_arch: "{{ 'amd64' if ansible_architecture in ['x86_64', 'amd64'] else ansible_architecture }}"
+
+- name: Resolve install method
+  ansible.builtin.set_fact:
+    coraza_install_method_resolved: "{{ 'binary' if coraza_cfg.install.method == 'auto' and coraza_arch == 'amd64' else ('source' if coraza_cfg.install.method == 'auto' else coraza_cfg.install.method) }}"
+
+- name: Fail if binary install requested on unsupported architecture
+  ansible.builtin.fail:
+    msg: "Binary install is only supported on amd64. Use method=source or auto on this architecture."
+  when:
+    - coraza_install_method_resolved == 'binary'
+    - coraza_arch != 'amd64'
+
+- name: Install Coraza build/runtime dependencies
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - git
+      - make
+      - gcc
+      - pkg-config
+      - wget
+      - unzip
+      - golang-go
+      - rsync
+    state: present
+    update_cache: true
+
+- name: Ensure Coraza group exists
+  ansible.builtin.group:
+    name: "{{ coraza_cfg.spoa.group }}"
+    state: present
+    system: true
+
+- name: Ensure Coraza user exists
+  ansible.builtin.user:
+    name: "{{ coraza_cfg.spoa.user }}"
+    group: "{{ coraza_cfg.spoa.group }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+
+- name: Check if Coraza binary exists
+  ansible.builtin.stat:
+    path: "{{ coraza_cfg.paths.binary }}"
+  register: coraza_bin_stat
+
+- name: Create temp directory for Coraza download
+  ansible.builtin.file:
+    path: /tmp/coraza
+    state: directory
+    mode: "0750"
+  when:
+    - coraza_install_method_resolved == 'binary'
+    - not coraza_bin_stat.stat.exists or coraza_cfg.install.force_rebuild | bool
+
+- name: Download Coraza binary archive
+  ansible.builtin.unarchive:
+    src: "https://github.com/corazawaf/coraza-spoa/releases/download/{{ coraza_cfg.spoa.binary_release }}/coraza-spoa-linux-amd64.tar.gz"
+    dest: /tmp/coraza
+    remote_src: true
+    mode: "0750"
+  when:
+    - coraza_install_method_resolved == 'binary'
+    - not coraza_bin_stat.stat.exists or coraza_cfg.install.force_rebuild | bool
+
+- name: Install Coraza binary from archive
+  ansible.builtin.copy:
+    src: /tmp/coraza/coraza-spoa-linux-amd64
+    dest: "{{ coraza_cfg.paths.binary }}"
+    owner: root
+    group: "{{ coraza_cfg.spoa.group }}"
+    mode: "0750"
+    remote_src: true
+  when:
+    - coraza_install_method_resolved == 'binary'
+    - not coraza_bin_stat.stat.exists or coraza_cfg.install.force_rebuild | bool
+  notify: Restart coraza-spoa
+
+- name: Clone Coraza SPOA source
+  ansible.builtin.git:
+    repo: "{{ coraza_cfg.sources.spoa_repo }}"
+    dest: "{{ coraza_cfg.sources.spoa_src_dir }}"
+    version: "{{ coraza_cfg.spoa.version }}"
+  when: coraza_install_method_resolved == 'source'
+
+- name: Build Coraza SPOA binary
+  ansible.builtin.command: go run mage.go build
+  args:
+    chdir: "{{ coraza_cfg.sources.spoa_src_dir }}"
+    creates: "{{ coraza_cfg.sources.spoa_src_dir }}/build/coraza-spoa"
+  when:
+    - coraza_install_method_resolved == 'source'
+    - not coraza_bin_stat.stat.exists or coraza_cfg.install.force_rebuild | bool
+
+- name: Install Coraza SPOA binary from source
+  ansible.builtin.copy:
+    src: "{{ coraza_cfg.sources.spoa_src_dir }}/build/coraza-spoa"
+    dest: "{{ coraza_cfg.paths.binary }}"
+    owner: root
+    group: "{{ coraza_cfg.spoa.group }}"
+    mode: "0750"
+    remote_src: true
+  when:
+    - coraza_install_method_resolved == 'source'
+    - not coraza_bin_stat.stat.exists or coraza_cfg.install.force_rebuild | bool
+  notify: Restart coraza-spoa
+
+- name: Create Coraza directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default(coraza_cfg.ownership.config_owner) }}"
+    group: "{{ item.group | default(coraza_cfg.ownership.config_group) }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop:
+    - { path: "{{ coraza_cfg.paths.config_dir }}" }
+    - { path: "{{ coraza_cfg.paths.rules_dir }}" }
+    - { path: "{{ coraza_cfg.paths.plugins_dir }}" }
+    - { path: "{{ coraza_cfg.paths.log_dir }}", owner: "{{ coraza_cfg.ownership.logs_owner }}", group: "{{ coraza_cfg.ownership.logs_group }}" }
+
+- name: Ensure Coraza log files exist
+  ansible.builtin.copy:
+    dest: "{{ item }}"
+    content: ""
+    owner: "{{ coraza_cfg.ownership.logs_owner }}"
+    group: "{{ coraza_cfg.ownership.logs_group }}"
+    mode: "0640"
+    force: false
+  loop:
+    - "{{ coraza_cfg.paths.log_dir }}/server.log"
+    - "{{ coraza_cfg.paths.log_dir }}/error.log"
+    - "{{ coraza_cfg.paths.log_dir }}/debug.log"
+    - "{{ coraza_cfg.paths.audit_log }}"
+    - "{{ coraza_cfg.paths.agent_log }}"
+
+- name: Clone OWASP CRS
+  ansible.builtin.git:
+    repo: "{{ coraza_cfg.sources.crs_repo }}"
+    dest: "{{ coraza_cfg.sources.crs_repo_dir }}"
+    version: "{{ coraza_cfg.crs.version }}"
+  when:
+    - coraza_cfg.manage.crs | bool
+    - not ansible_check_mode
+
+- name: Check if local CRS rules path exists
+  ansible.builtin.stat:
+    path: "{{ coraza_cfg.sources.crs_repo_dir }}/rules"
+  register: coraza_crs_rules_dir
+  when: coraza_cfg.manage.crs | bool
+
+- name: Sync CRS rules with checksum-based rsync
+  ansible.builtin.command: >
+    rsync -rltD --checksum --delete --itemize-changes
+    --omit-dir-times --no-owner --no-group --no-perms
+    {{ coraza_cfg.sources.crs_repo_dir }}/rules/
+    {{ coraza_cfg.paths.rules_dir }}/
+  register: coraza_crs_sync
+  changed_when: coraza_crs_sync.stdout | length > 0
+  when:
+    - coraza_cfg.manage.crs | bool
+    - coraza_crs_rules_dir.stat.isdir | default(false)
+    - not ansible_check_mode
+
+- name: Check if local CRS setup file exists
+  ansible.builtin.stat:
+    path: "{{ coraza_cfg.sources.crs_repo_dir }}/crs-setup.conf.example"
+  register: coraza_crs_setup_file
+  when: coraza_cfg.manage.crs | bool
+
+- name: Ensure CRS setup file exists in /etc/coraza-spoa
+  ansible.builtin.copy:
+    src: "{{ coraza_cfg.sources.crs_repo_dir }}/crs-setup.conf.example"
+    dest: "{{ coraza_cfg.paths.crs_setup }}"
+    remote_src: true
+    force: false
+    owner: "{{ coraza_cfg.ownership.config_owner }}"
+    group: "{{ coraza_cfg.ownership.config_group }}"
+    mode: "0644"
+  when:
+    - coraza_cfg.manage.crs | bool
+    - coraza_crs_setup_file.stat.exists | default(false)
+
+- name: Ensure plugin files exist
+  ansible.builtin.copy:
+    dest: "{{ coraza_cfg.paths.plugins_dir }}/{{ item.key }}"
+    content: "{{ item.value }}\n"
+    owner: "{{ coraza_cfg.ownership.config_owner }}"
+    group: "{{ coraza_cfg.ownership.config_group }}"
+    mode: "0644"
+  loop: "{{ (coraza_cfg.plugins.files | default({})) | dict2items }}"
+  when: coraza_cfg.manage.plugins | bool
+
+- name: Clone Nextcloud exclusions plugin repository
+  ansible.builtin.git:
+    repo: "{{ coraza_cfg.plugins.nextcloud.repo }}"
+    dest: "{{ coraza_cfg.plugins.nextcloud.src_dir }}"
+    version: "{{ coraza_cfg.plugins.nextcloud.version }}"
+    update: true
+  when:
+    - coraza_cfg.manage.plugins | bool
+    - coraza_cfg.plugins.nextcloud.enabled | default(false) | bool
+    - not ansible_check_mode
+
+- name: Deploy official Nextcloud exclusion plugin files
+  ansible.builtin.copy:
+    src: "{{ coraza_cfg.plugins.nextcloud.src_dir }}/plugins/{{ item }}"
+    dest: "{{ coraza_cfg.paths.plugins_dir }}/{{ item }}"
+    owner: "{{ coraza_cfg.ownership.config_owner }}"
+    group: "{{ coraza_cfg.ownership.config_group }}"
+    mode: "0644"
+    remote_src: true
+  loop:
+    - nextcloud-rule-exclusions-before.conf
+    - nextcloud-rule-exclusions-config.conf
+  when:
+    - coraza_cfg.manage.plugins | bool
+    - coraza_cfg.plugins.nextcloud.enabled | default(false) | bool
+    - not ansible_check_mode
+  notify: Restart coraza-spoa
+
+- name: Ensure exclusions file exists
+  ansible.builtin.copy:
+    dest: "{{ coraza_cfg.paths.exclusions }}"
+    content: "{{ coraza_cfg.plugins.exclusions_content | default('# managed by ansible') }}\n"
+    owner: "{{ coraza_cfg.ownership.config_owner }}"
+    group: "{{ coraza_cfg.ownership.config_group }}"
+    mode: "0644"
+    force: "{{ coraza_cfg.plugins.exclusions_force | default(true) | bool }}"
+  when: coraza_cfg.manage.exclusions | bool
+  notify: Restart coraza-spoa
+
+- name: Ensure custom-rules file exists
+  ansible.builtin.copy:
+    dest: "{{ coraza_cfg.paths.config_dir }}/custom-rules.conf"
+    content: "{{ coraza_cfg.plugins.custom_rules_content | default('# managed by ansible') }}\n"
+    owner: "{{ coraza_cfg.ownership.config_owner }}"
+    group: "{{ coraza_cfg.ownership.config_group }}"
+    mode: "0644"
+    force: false
+  when: coraza_cfg.manage.custom_rules | bool
+
+- name: Deploy Coraza main rules config
+  ansible.builtin.template:
+    src: coraza.conf.j2
+    dest: "{{ coraza_cfg.paths.main_conf }}"
+    owner: "{{ coraza_cfg.ownership.config_owner }}"
+    group: "{{ coraza_cfg.ownership.config_group }}"
+    mode: "0644"
+  when: coraza_cfg.manage.main_conf | bool
+  notify: Restart coraza-spoa
+
+- name: Deploy Coraza SPOA config
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ coraza_cfg.paths.spoa_config }}"
+    owner: "{{ coraza_cfg.ownership.config_owner }}"
+    group: "{{ coraza_cfg.ownership.config_group }}"
+    mode: "0644"
+  when: coraza_cfg.manage.spoa_config | bool
+  notify: Restart coraza-spoa
+
+- name: Deploy Coraza systemd unit
+  ansible.builtin.template:
+    src: coraza-spoa.service.j2
+    dest: /etc/systemd/system/coraza-spoa.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: coraza_cfg.manage.systemd_unit | bool
+  notify: Restart coraza-spoa
+
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: coraza_cfg.manage.systemd_unit | bool
+
+- name: Check if Coraza systemd unit exists
+  ansible.builtin.stat:
+    path: /etc/systemd/system/coraza-spoa.service
+  register: coraza_unit_stat
+
+- name: Enable and start Coraza service
+  ansible.builtin.service:
+    name: coraza-spoa
+    enabled: true
+    state: started
+  when:
+    - coraza_cfg.manage.systemd_unit | bool
+      or coraza_unit_stat.stat.exists | default(false)

@@ -1,0 +1,5 @@
+---
+- name: Restart coraza-spoa
+  ansible.builtin.service:
+    name: coraza-spoa
+    state: restarted

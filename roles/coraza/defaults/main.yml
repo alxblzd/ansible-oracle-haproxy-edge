@@ -1,0 +1,3 @@
+---
+# User overrides should be provided in variable `coraza`.
+coraza: {}
