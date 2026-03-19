@@ -41,6 +41,98 @@
     - postcheck_enabled | bool
     - postcheck_cert_files | length > 0
 
+- name: Collect HAProxy version output
+  ansible.builtin.command: haproxy -v
+  register: postcheck_haproxy_version_cmd
+  changed_when: false
+  failed_when: false
+  when: postcheck_enabled | bool
+
+- name: Collect HAProxy detailed build output
+  ansible.builtin.command: haproxy -vv
+  register: postcheck_haproxy_build_cmd
+  changed_when: false
+  failed_when: false
+  when: postcheck_enabled | bool
+
+- name: Collect AWS-LC source checkout version
+  ansible.builtin.shell: >
+    git -C {{ (haproxy_awslc_src_dir | default('/usr/local/src/aws-lc')) | quote }}
+    describe --tags --always
+  args:
+    executable: /bin/bash
+  register: postcheck_awslc_version_cmd
+  changed_when: false
+  failed_when: false
+  when:
+    - postcheck_enabled | bool
+    - haproxy_install_variant | default('') == 'awslc'
+
+- name: Collect Coraza SPOA binary version output
+  ansible.builtin.command:
+    argv:
+      - "{{ (((coraza_cfg | default({})).paths | default({})).binary) | default('/usr/bin/coraza-spoa') }}"
+      - version
+  register: postcheck_coraza_spoa_binary_version_cmd
+  changed_when: false
+  failed_when: false
+  when: postcheck_enabled | bool
+
+- name: Collect Coraza SPOA source checkout version
+  ansible.builtin.shell: >
+    git -C {{ ((((coraza_cfg | default({})).sources | default({})).spoa_src_dir) | default('/usr/local/src/coraza-spoa')) | quote }}
+    describe --tags --always
+  args:
+    executable: /bin/bash
+  register: postcheck_coraza_spoa_version_cmd
+  changed_when: false
+  failed_when: false
+  when: postcheck_enabled | bool
+
+- name: Collect CRS checkout version
+  ansible.builtin.shell: >
+    git -C {{ ((((coraza_cfg | default({})).sources | default({})).crs_repo_dir) | default('/usr/local/src/coreruleset')) | quote }}
+    describe --tags --always
+  args:
+    executable: /bin/bash
+  register: postcheck_crs_version_cmd
+  changed_when: false
+  failed_when: false
+  when: postcheck_enabled | bool
+
+- name: Compute version check results
+  ansible.builtin.set_fact:
+    postcheck_haproxy_version_actual: >-
+      {{
+        (
+          (postcheck_haproxy_version_cmd.stdout | default(''))
+          | regex_search('HAProxy version ([^ ]+)', '\1')
+          | default('')
+        )
+      }}
+    postcheck_haproxy_has_awslc: >-
+      {{
+        '+openssl_awslc'
+        in ((postcheck_haproxy_build_cmd.stdout | default('')) | lower)
+      }}
+    postcheck_awslc_version_actual: "{{ postcheck_awslc_version_cmd.stdout | default('') | trim }}"
+    postcheck_coraza_spoa_version_actual: >-
+      {{
+        (postcheck_coraza_spoa_version_cmd.stdout | default('') | trim)
+        if (postcheck_coraza_spoa_version_cmd.rc | default(1)) == 0
+        else (
+          (
+            ((postcheck_coraza_spoa_binary_version_cmd.stdout | default(''))
+            ~ ' ' ~
+            (postcheck_coraza_spoa_binary_version_cmd.stderr | default('')))
+            | regex_search('v?[0-9]+\.[0-9]+\.[0-9]+')
+          )
+          | default('')
+        )
+      }}
+    postcheck_crs_version_actual: "{{ postcheck_crs_version_cmd.stdout | default('') | trim }}"
+  when: postcheck_enabled | bool
+
 - name: Build postcheck result lists
   ansible.builtin.set_fact:
     postcheck_failed_services: >-
@@ -170,6 +262,11 @@
       - "Failed services: {{ postcheck_failed_services | default([]) | join(', ') if (postcheck_failed_services | default([]) | length > 0) else 'none' }}"
       - "Failed backend targets: {{ postcheck_failed_backends | default([]) if (postcheck_failed_backends | default([]) | length > 0) else 'none' }}"
       - "Failed cert checks: {{ postcheck_failed_certs | default([]) | join(', ') if (postcheck_failed_certs | default([]) | length > 0) else 'none' }}"
+      - "HAProxy version: {{ postcheck_haproxy_version_actual | default('unknown') if (postcheck_haproxy_version_actual | default('') | length > 0) else 'unknown' }}"
+      - "HAProxy AWS-LC capability: {{ postcheck_haproxy_has_awslc | default(false) | ternary('yes', 'no') }}"
+      - "AWS-LC source version: {{ postcheck_awslc_version_actual | default('unknown') if (postcheck_awslc_version_actual | default('') | length > 0) else 'unknown' }}"
+      - "Coraza SPOA version: {{ postcheck_coraza_spoa_version_actual | default('unknown') if (postcheck_coraza_spoa_version_actual | default('') | length > 0) else 'unknown' }}"
+      - "OWASP CRS version: {{ postcheck_crs_version_actual | default('unknown') if (postcheck_crs_version_actual | default('') | length > 0) else 'unknown' }}"
   when: postcheck_enabled | bool
 
 - name: Show Peer Actions Pending
