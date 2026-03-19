@@ -12,8 +12,8 @@ coraza_defaults:
     exclusions: true
     custom_rules: true
   spoa:
-    version: v0.5.1
-    binary_release: v0.5.1
+    version: v0.6.0
+    binary_release: v0.6.0
     log_level: info
     log_format: console
     response_check_default: false
@@ -21,7 +21,7 @@ coraza_defaults:
     applications:
       - name: haproxy_waf
   crs:
-    version: v4.24.0
+    version: v4.24.1
     real_ip_header: X-Real-IP
     real_ip_from:
       - 127.0.0.1/32
